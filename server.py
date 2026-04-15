@@ -4,6 +4,7 @@ Godot Docs Search Server with MCP
 Provides: /search, /docs/*, /health, /mcp/*
 """
 import os
+import json
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 
@@ -59,8 +60,7 @@ def index():
             "/search?q=QUERY",
             "/docs/PATH",
             "/health",
-            "/mcp/tools",
-            "/mcp/call"
+            "/mcp (JSON-RPC)"
         ]
     })
 
@@ -73,52 +73,83 @@ def debug():
     })
 
 
-@app.route("/mcp/tools")
-def mcp_tools():
-    return jsonify({
-        "tools": [{
-            "name": "search_godot_docs",
-            "description": "Search Godot Engine documentation",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"},
-                    "top_k": {"type": "integer", "default": 3}
-                },
-                "required": ["query"]
-            }
-        }]
-    })
-
-
-@app.route("/mcp/call", methods=["POST"])
-def mcp_call():
-    data = request.json
-    tool_name = data.get("tool")
-    arguments = data.get("arguments", {})
-    
-    if tool_name != "search_godot_docs":
-        return jsonify({"error": f"Unknown tool: {tool_name}"}), 400
-    
-    query = arguments.get("query", "")
-    top_k = arguments.get("top_k", 3)
-    results = search(query, top_k)
-    
-    formatted = []
-    for r in results:
-        formatted.append({
-            "title": r.get("title"),
-            "content": r.get("content", "")[:500],
-            "path": r.get("path"),
-            "score": r.get("score")
+# MCP JSON-RPC endpoint
+@app.route("/mcp", methods=["GET", "POST"])
+def mcp_endpoint():
+    """MCP JSON-RPC endpoint"""
+    if request.method == "GET":
+        return jsonify({
+            "tools": [{
+                "name": "search_godot_docs",
+                "description": "Search Godot Engine documentation",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "top_k": {"type": "integer", "default": 3}
+                    },
+                    "required": ["query"]
+                }
+            }]
         })
     
-    return jsonify({"result": formatted})
-
-
-@app.route("/mcp/health")
-def mcp_health():
-    return jsonify({"status": "ok", "service": "godot-docs-mcp"})
+    # POST - JSON-RPC
+    data = request.json
+    method = data.get("method")
+    msg_id = data.get("id")
+    params = data.get("params", {})
+    
+    response = {"jsonrpc": "2.0", "id": msg_id}
+    
+    if method == "initialize":
+        response["result"] = {
+            "protocolVersion": "2024-11-05",
+            "serverInfo": {"name": "godot-docs", "version": "1.0"},
+            "capabilities": {"tools": {}}
+        }
+    elif method == "tools/list":
+        response["result"] = {
+            "tools": [{
+                "name": "search_godot_docs",
+                "description": "Search Godot Engine documentation",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "top_k": {"type": "integer", "default": 3}
+                    },
+                    "required": ["query"]
+                }
+            }]
+        }
+    elif method == "tools/call":
+        tool_name = params.get("name")
+        arguments = params.get("arguments", {})
+        
+        if tool_name != "search_godot_docs":
+            response["error"] = {"code": -32601, "message": f"Unknown tool: {tool_name}"}
+            return jsonify(response)
+        
+        query = arguments.get("query", "")
+        top_k = arguments.get("top_k", 3)
+        results = search(query, top_k)
+        
+        formatted = []
+        for r in results:
+            formatted.append({
+                "title": r.get("title"),
+                "content": r.get("content", "")[:500],
+                "path": r.get("path"),
+                "score": r.get("score")
+            })
+        
+        response["result"] = {
+            "content": [{"type": "text", "text": json.dumps(formatted, indent=2)}]
+        }
+    else:
+        response["error"] = {"code": -32601, "message": f"Method not found: {method}"}
+    
+    return jsonify(response)
 
 
 if __name__ == "__main__":
